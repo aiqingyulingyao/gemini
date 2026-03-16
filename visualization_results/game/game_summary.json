@@ -1,0 +1,43 @@
+{
+  "num_periods": 24,
+  "network_A": {
+    "type": "Leader (IEEE33)",
+    "role": "\u914d\u7535\u7f51\u8fd0\u8425\u5546",
+    "price_type": "\u6279\u53d1\u7535\u4ef7",
+    "avg_price": 0.1939363175382217,
+    "price_std": 0.017175863966563062,
+    "price_min": 0.1776159703731537,
+    "price_max": 0.21788617968559265,
+    "avg_load": 0.8904391274631065,
+    "total_load": 21.370539059114556,
+    "load_ratio": "44%"
+  },
+  "network_B": {
+    "type": "Follower (IEEE13)",
+    "role": "\u9ad8\u635f\u914d\u7535\u7f51",
+    "price_type": "\u8d2d\u7535\u6210\u672c",
+    "avg_price": 0.21536617729191976,
+    "price_std": 0.018971220905983417,
+    "price_min": 0.1787651777267456,
+    "price_max": 0.24746528789401054,
+    "avg_load": 0.7690156100817737,
+    "total_load": 18.45637464196257,
+    "load_ratio": "38%"
+  },
+  "network_C": {
+    "type": "Follower (Microgrid)",
+    "role": "\u5fae\u7f51",
+    "price_type": "\u552e\u7535\u4ef7\u683c",
+    "avg_price": 0.18688382996867103,
+    "price_std": 0.019404416568712494,
+    "price_min": 0.168735171854496,
+    "price_max": 0.21788617968559265,
+    "avg_load": 0.3642705521439981,
+    "total_load": 8.742493251455954,
+    "load_ratio": "18%"
+  },
+  "total": {
+    "total_load": 48.56940695253308,
+    "avg_load": 2.0237252896888784
+  }
+}

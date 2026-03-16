@@ -1,0 +1,252 @@
+"""
+网络C: CIGRE低压微网模型
+基于pandapower的CIGRE低压基准网络,添加DER
+"""
+
+import pandapower as pp
+import pandapower.networks as pn
+import numpy as np
+from typing import Dict
+import yaml
+
+
+class NetworkC_CIGRE_LV:
+    """CIGRE低压微网(网络C - Follower)"""
+
+    def __init__(self, config_path: str = "utils/config.yaml"):
+        """
+        初始化网络C
+
+        Args:
+            config_path: 配置文件路径
+        """
+        with open(config_path, 'r', encoding='utf-8') as f:
+            self.config = yaml.safe_load(f)
+
+        self.net_config = self.config['networks']['network_c']
+        self.net = None
+        self.der_indices = {'pv': [], 'storage': []}
+
+    def create_base_network(self):
+        """创建基础CIGRE低压网络"""
+        # 创建CIGRE低压微网
+        self.net = pn.create_cigre_network_lv()
+
+        # 修改网络名称
+        self.net.name = self.net_config['name']
+
+        print(f"创建{self.net.name}")
+        print(f"  节点数: {len(self.net.bus)}")
+        print(f"  支路数: {len(self.net.line)}")
+        print(f"  负荷数: {len(self.net.load)}")
+        print(f"  电压等级: {self.net_config['voltage_level_kv']} kV")
+
+    def add_pv_units(self):
+        """添加光伏单元"""
+        pv_configs = self.net_config['der']['pv']
+
+        for pv in pv_configs:
+            bus_idx = pv['bus']
+            capacity = pv['capacity_mw']
+            name = pv['name']
+
+            sgen_idx = pp.create_sgen(
+                self.net,
+                bus=bus_idx,
+                p_mw=0.0,
+                q_mvar=0.0,
+                name=name,
+                type='PV',
+                max_p_mw=capacity,
+                min_p_mw=0.0,
+                controllable=True
+            )
+
+            self.der_indices['pv'].append(sgen_idx)
+
+            print(f"  添加光伏 {name}: 节点{bus_idx}, 容量{capacity} MW")
+
+    def add_storage_units(self):
+        """添加储能单元"""
+        storage_configs = self.net_config['der']['storage']
+
+        for ess in storage_configs:
+            bus_idx = ess['bus']
+            capacity = ess['capacity_mw']
+            max_energy = ess['max_e_mwh']
+            soc_init = ess['soc_init']
+            name = ess['name']
+
+            storage_idx = pp.create_storage(
+                self.net,
+                bus=bus_idx,
+                p_mw=0.0,
+                max_e_mwh=max_energy,
+                soc_percent=soc_init * 100,
+                min_e_mwh=0.0,
+                max_p_mw=capacity,
+                min_p_mw=-capacity,
+                name=name,
+                controllable=True
+            )
+
+            self.der_indices['storage'].append(storage_idx)
+
+            print(f"  添加储能 {name}: 节点{bus_idx}, 功率{capacity} MW, 容量{max_energy} MWh")
+
+    def add_ev_charging_station(self, bus_idx: int = 8, capacity: float = 0.3):
+        """
+        添加电动汽车充电站(支持V2G)
+
+        Args:
+            bus_idx: 接入节点
+            capacity: 容量(MW)
+        """
+        # EV充电站作为可控负荷
+        ev_idx = pp.create_load(
+            self.net,
+            bus=bus_idx,
+            p_mw=0.0,
+            q_mvar=0.0,
+            name='EV_Station',
+            controllable=True
+        )
+
+        print(f"  添加EV充电站: 节点{bus_idx}, 容量{capacity} MW (支持V2G)")
+
+        return ev_idx
+
+    def build_network(self):
+        """构建完整微网"""
+        print("="*60)
+        print("构建网络C (CIGRE低压微网)")
+        print("="*60)
+
+        self.create_base_network()
+        self.add_pv_units()
+        self.add_storage_units()
+        self.add_ev_charging_station()  # 微网特有
+
+        print(f"\nDER配置完成:")
+        print(f"  光伏: {len(self.der_indices['pv'])} 个")
+        print(f"  储能: {len(self.der_indices['storage'])} 个")
+        print(f"  EV充电站: 1 个 (V2G)")
+
+        return self.net
+
+    def update_der_power(self, pv_power: Dict[str, float] = None):
+        """更新光伏出力"""
+        if pv_power:
+            for pv_name, power in pv_power.items():
+                mask = self.net.sgen['name'] == pv_name
+                if mask.any():
+                    self.net.sgen.loc[mask, 'p_mw'] = power
+
+    def update_storage(self, storage_name: str, p_mw: float):
+        """
+        更新储能充放电功率
+
+        Args:
+            storage_name: 储能名称
+            p_mw: 功率(正为放电,负为充电)
+        """
+        mask = self.net.storage['name'] == storage_name
+        if mask.any():
+            self.net.storage.loc[mask, 'p_mw'] = p_mw
+
+    def update_ev_station(self, p_mw: float):
+        """
+        更新EV充电站功率(V2G)
+
+        Args:
+            p_mw: 功率(正为充电,负为放电V2G)
+        """
+        mask = self.net.load['name'] == 'EV_Station'
+        if mask.any():
+            self.net.load.loc[mask, 'p_mw'] = p_mw
+
+    def run_power_flow(self) -> bool:
+        """运行潮流计算"""
+        try:
+            pp.runpp(self.net)
+            return self.net.converged
+        except Exception as e:
+            print(f"潮流计算失败: {e}")
+            return False
+
+    def run_opf(self) -> bool:
+        """运行最优潮流"""
+        try:
+            pp.runopp(self.net)
+            return self.net.converged
+        except Exception as e:
+            print(f"OPF计算失败: {e}")
+            return False
+
+    def get_voltage_profile(self) -> np.ndarray:
+        """获取电压分布"""
+        if hasattr(self.net, 'res_bus'):
+            return self.net.res_bus['vm_pu'].values
+        return None
+
+    def get_total_loss(self) -> float:
+        """获取总网损"""
+        if hasattr(self.net, 'res_line'):
+            return self.net.res_line['pl_mw'].sum()
+        return 0.0
+
+    def get_network_summary(self) -> Dict:
+        """获取网络摘要信息"""
+        summary = {
+            'name': self.net.name,
+            'num_buses': len(self.net.bus),
+            'num_lines': len(self.net.line),
+            'num_loads': len(self.net.load),
+            'num_pv': len(self.der_indices['pv']),
+            'num_storage': len(self.der_indices['storage']),
+            'total_load_mw': self.net.load['p_mw'].sum(),
+        }
+
+        if hasattr(self.net, 'res_bus'):
+            summary.update({
+                'converged': self.net.converged,
+                'min_voltage_pu': self.net.res_bus['vm_pu'].min(),
+                'max_voltage_pu': self.net.res_bus['vm_pu'].max(),
+                'total_loss_mw': self.get_total_loss(),
+            })
+
+        return summary
+
+
+if __name__ == "__main__":
+    # 测试网络C创建
+    net_c = NetworkC_CIGRE_LV()
+    net_c.build_network()
+
+    # 设置DER功率
+    net_c.update_der_power(pv_power={'PV_C1': 0.2})
+    net_c.update_storage('ESS_C1', 0.15)  # 放电
+    net_c.update_ev_station(0.1)  # 充电
+
+    # 运行潮流
+    print("\n" + "="*60)
+    print("运行潮流计算")
+    print("="*60)
+    converged = net_c.run_power_flow()
+    print(f"潮流收敛: {converged}")
+
+    # 获取摘要
+    summary = net_c.get_network_summary()
+    print("\n" + "="*60)
+    print("网络摘要:")
+    print("="*60)
+    for key, value in summary.items():
+        print(f"  {key}: {value}")
+
+    # 显示电压分布
+    voltage_profile = net_c.get_voltage_profile()
+    if voltage_profile is not None:
+        print("\n电压统计:")
+        print(f"  最小: {voltage_profile.min():.4f} p.u.")
+        print(f"  最大: {voltage_profile.max():.4f} p.u.")
+        print(f"  平均: {voltage_profile.mean():.4f} p.u.")

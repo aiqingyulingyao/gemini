@@ -1,0 +1,304 @@
+# 三层互联配电网联邦强化学习系统配置文件
+
+# ==================== 数据配置 ====================
+data:
+  # 实测数据路径
+  data_dir: "C:\\Users\\74337\\Downloads\\Feem\\pypro\\ieee\\code\\201实测全年风、光、热、电等负荷数据"
+  wind_speed_file: "全年风速小时级数据.xlsx"
+  solar_irr_file: "全年小时级辐照数据.xlsx"
+  elec_load_file: "全年小时级电负荷.xlsx"
+  cool_load_file: "全年冷负荷数据.xlsx"
+  heat_load_file: "全年热负荷.xlsx"
+
+  # 数据集划分(月份)
+  train_months: [1, 2, 3, 4, 5, 6, 7, 8, 9]  # 1-9月训练
+  valid_months: [10, 11]                      # 10-11月验证
+  test_months: [12]                           # 12月测试
+
+  # 时序特征
+  history_hours: 168  # 输入历史长度(7天)
+  forecast_horizon: 24  # 预测时长(24小时)
+
+# ==================== 电网模型配置 ====================
+networks:
+  # 网络A: IEEE 33节点(主动配电网 - Leader)
+  network_a:
+    type: "ieee33"
+    name: "主动配电网A"
+    voltage_level_kv: 12.66
+    der:
+      pv:
+        - {bus: 5, capacity_mw: 0.17, name: "PV1"}  # 再降32% (0.25→0.17)
+        - {bus: 14, capacity_mw: 0.27, name: "PV2"}  # 再降32% (0.40→0.27)
+        - {bus: 24, capacity_mw: 0.16, name: "PV3"}  # 再降36% (0.25→0.16)
+      wind:
+        - {bus: 17, capacity_mw: 0.35, name: "WT1"}  # 再降30% (0.50→0.35)
+      storage:
+        - {bus: 32, capacity_mw: 0.50, max_e_mwh: 1.00, soc_init: 0.5, name: "ESS1"}  # 再降33% (0.75/1.50→0.50/1.00)
+    load_allocation: 0.44  # 负荷分配比例 (0.50→0.44，为B网腾出空间)
+
+  # 网络B: CIGRE中压配电网(高损配电网 - Follower)
+  network_b:
+    type: "cigre_mv"
+    name: "高损配电网B"
+    voltage_level_kv: 20.0
+    der:
+      pv:
+        - {bus: 3, capacity_mw: 0.20, name: "PV_B1"}  # 再降20% (0.25→0.20)
+      wind:
+        - {bus: 6, capacity_mw: 0.30, name: "WT_B1"}  # 再降21% (0.38→0.30)
+      storage:
+        - {bus: 10, capacity_mw: 0.40, max_e_mwh: 0.80, soc_init: 0.5, name: "ESS_B1"}  # 再降20% (0.5/1.0→0.4/0.8)
+    load_allocation: 0.38  # 大幅提升负荷 (0.32→0.38，+19%)
+
+  # 网络C: CIGRE低压微网(微网 - Follower)
+  network_c:
+    type: "cigre_lv"
+    name: "微网C"
+    voltage_level_kv: 0.4
+    der:
+      pv:
+        - {bus: 5, capacity_mw: 0.45, name: "PV_C1"}  # 大幅提升至0.45MW，白天光伏富余明显→售电
+      wind:
+        - {bus: 8, capacity_mw: 0.15, name: "WT_C1"}  # 新增风电0.15MW，实现风光互补
+      storage:
+        - {bus: 12, capacity_mw: 0.08, max_e_mwh: 0.16, soc_init: 0.5, name: "ESS_C1"}  # 降至0.08/0.16，储能严重不足→晚上购电
+    load_allocation: 0.18  # 保持18%
+
+  # 柔性互联装置(联络线)
+  tie_lines:
+    - {from_net: "A", to_net: "B", capacity_mw: 2.0, name: "TieLine_AB"}
+    - {from_net: "B", to_net: "C", capacity_mw: 1.0, name: "TieLine_BC"}
+    - {from_net: "C", to_net: "A", capacity_mw: 1.5, name: "TieLine_CA"}
+
+# ==================== DER转换参数 ====================
+der_conversion:
+  wind:
+    air_density: 1.225      # 空气密度 kg/m³
+    rotor_area: 2000.0      # 风轮面积 m² (增大以匹配实际风机规模)
+    efficiency: 0.40        # 转换效率
+    cut_in_speed: 3.0       # 切入风速 m/s
+    cut_out_speed: 25.0     # 切出风速 m/s
+    rated_speed: 12.0       # 额定风速 m/s
+
+  pv:
+    panel_area: 10000.0     # 光伏板面积 m² (增大以匹配实际光伏电站规模)
+    efficiency: 0.18        # 转换效率
+    temp_coef: -0.004       # 温度系数
+
+# ==================== 预测层配置 ====================
+prediction:
+  # Autoformer模型 (增强版 - 更大容量以提升预测精度)
+  autoformer:
+    hidden_size: 256       # 128 -> 256 (加倍模型容量)
+    n_head: 8
+    encoder_layers: 2
+    decoder_layers: 1
+    dropout: 0.1
+    activation: "gelu"
+
+  # 分位数回归
+  quantile:
+    lower_quantile: 0.03    # 下分位数 (扩大区间，提升覆盖率)
+    upper_quantile: 0.97    # 上分位数 (扩大区间，提升覆盖率)
+    alpha: 0.5              # 复合损失权重
+
+  # OPF校核
+  opf_validation:
+    voltage_min: 0.95
+    voltage_max: 1.05
+    max_iterations: 5
+
+  # 退避策略
+  fallback:
+    scale_factors: [0.95, 0.90, 0.85, 0.80, 0.75]
+    min_scale: 0.70
+
+# ==================== 联邦学习配置 ====================
+federated:
+  num_clients: 3
+  num_rounds: 50
+  fraction_fit: 1.0         # 每轮参与训练的客户端比例
+  fraction_evaluate: 1.0
+  min_fit_clients: 3
+  min_evaluate_clients: 3
+  min_available_clients: 3
+
+  # FedAvg策略
+  strategy:
+    name: "FedAvg"
+
+  # 差分隐私(可选)
+  privacy:
+    enabled: false
+    epsilon: 1.0
+    delta: 1e-5
+    noise_multiplier: 0.1
+
+# ==================== 博弈层配置 ====================
+game:
+  # Stackelberg博弈
+  stackelberg:
+    max_iterations: 30
+    convergence_threshold: 0.01
+    learning_rate: 0.001
+
+  # Leader(A网) - FR-SAC
+  leader:
+    algorithm: "FR-SAC"
+    state_dim: 10
+    action_dim: 1           # 电价
+    price_min: 0.15         # 最低电价(元/kWh) - 提高谷时电价
+    price_max: 0.80         # 最高电价(元/kWh) - 扩大峰谷差
+
+    sac_params:
+      learning_rate: 0.0003
+      buffer_size: 100000
+      batch_size: 256
+      gamma: 0.99
+      tau: 0.005
+      ent_coef: "auto"
+      train_freq: 1
+      gradient_steps: 1
+      total_timesteps: 100000
+
+  # Follower B
+  follower_b:
+    algorithm: "cvxpy"
+    diesel_cost_a: 0.8      # 提高柴油成本二次项系数（0.5→0.8）
+    diesel_cost_b: 1.0      # 提高柴油成本一次项系数（0.3→1.0）
+    diesel_max_mw: 2.0
+    buy_power_max_mw: 5.0
+
+  # Follower C
+  follower_c:
+    algorithm: "cvxpy"
+    storage_cost_a: 0.02
+    storage_cost_b: 0.05      # 降低储能成本（0.1 → 0.05）
+    sell_power_max_mw: 3.0
+    soc_target: 0.5
+    soc_penalty: 0.1
+
+  # F-Shield安全引导
+  f_shield:
+    enabled: true
+    check_frequency_ms: 10
+    voltage_threshold: 0.95
+    thermal_threshold: 0.9
+
+# ==================== 强化学习配置 ====================
+reinforcement_learning:
+  # 环境配置
+  env:
+    max_steps: 24           # 每回合最大步数
+    reward_weights:
+      economic: 1.0
+      voltage: 0.5
+      loss: 0.3
+
+  # 奖励函数
+  reward:
+    voltage_penalty_coef: 3.0   # 【修复】降低电压惩罚（原10.0太高，主导奖励信号）
+    loss_penalty_coef: 5.0
+    soc_deviation_penalty: 2.0
+    economic: 1.0  # 经济效益权重
+    voltage: 0.5   # 电压惩罚权重
+    loss: 0.3      # 网损惩罚权重
+
+# ==================== 仿真配置 ====================
+simulation:
+  # 日前调度
+  day_ahead:
+    horizon_hours: 24
+    resolution_hours: 1
+
+  # 日内滚动
+  intraday:
+    num_iterations: 24
+    horizon_hours: 1
+    update_frequency_hours: 1
+
+  # 闭环迭代
+  closed_loop:
+    feedback_enabled: true
+    max_rollout_days: 30
+
+# ==================== 训练配置 ====================
+training:
+  # PyTorch Lightning
+  lightning:
+    max_epochs: 100
+    accelerator: "auto"     # auto/cpu/gpu
+    devices: 1
+    precision: 32
+
+  # 优化器
+  optimizer:
+    name: "Adam"
+    learning_rate: 0.001
+    weight_decay: 1e-5
+
+  # 学习率调度
+  scheduler:
+    name: "ReduceLROnPlateau"
+    patience: 5
+    factor: 0.5
+    min_lr: 1e-6
+
+  # 早停
+  early_stopping:
+    enabled: true
+    patience: 10
+    monitor: "val_loss"
+
+# ==================== 日志与可视化 ====================
+logging:
+  level: "INFO"             # DEBUG/INFO/WARNING/ERROR
+  log_dir: "logs"
+  tensorboard_dir: "runs"
+  save_checkpoints: true
+  checkpoint_dir: "checkpoints"
+  checkpoint_frequency: 10  # 每N轮保存一次
+
+visualization:
+  enabled: true
+  plot_prediction_interval: true
+  plot_price_curve: true
+  plot_tie_power: true
+  plot_cost_comparison: true
+  save_dir: "results/plots"
+
+# ==================== 性能评估 ====================
+evaluation:
+  metrics:
+    prediction:
+      - "RMSE"
+      - "MAE"
+      - "MAPE"
+      - "quantile_coverage"
+
+    economic:
+      - "total_cost"
+      - "cost_reduction"
+      - "revenue"
+
+    safety:
+      - "voltage_violation_rate"
+      - "opf_success_rate"
+      - "convergence_rate"
+
+    efficiency:
+      - "iteration_time"
+      - "total_simulation_time"
+
+  baseline_methods:
+    - "traditional"         # 传统集中式
+    - "no_federated"        # 无联邦学习
+    - "no_game"             # 无博弈
+
+# ==================== 其他配置 ====================
+misc:
+  random_seed: 42
+  num_workers: 4
+  pin_memory: true
+  verbose: true
